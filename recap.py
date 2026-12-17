@@ -262,12 +262,17 @@ def save(sid, r):
     os.replace(tmp, state_path(sid))
 
 
-def recap(sid, fresh=False, quiet=False):
-    """Return an up-to-date recap: full read the first time, then only the new turns."""
+def recap(sid, fresh=False, quiet=False, opened=False):
+    """Return an up-to-date recap: full read the first time, then only the new turns.
+    opened=True means the user opened it (popup or panel): from then on the session is
+    tracked by the Stop hook. Recaps made for the board alone are never tracked."""
     path = find_transcript(sid)
     size = os.path.getsize(path)
     r = None if fresh else load(sid)
     if r and r.get("_offset", 0) >= size:
+        if opened and not r.get("_opened"):
+            r["_opened"] = True
+            save(sid, r)
         return r
     if not quiet:
         print(c("90", f"  {'updating' if r else 'reading'} session {sid[:8]}…"), file=sys.stderr)
@@ -282,7 +287,8 @@ def recap(sid, fresh=False, quiet=False):
         if len(text) < 300:
             sys.exit(f"session {sid[:8]} has no conversation yet")
         r = ask_haiku(PROMPT + text)
-    r.update(session_id=sid, updated=os.path.getmtime(path), _offset=end, _at=time.time())
+    r.update(session_id=sid, updated=os.path.getmtime(path), _offset=end, _at=time.time(),
+             _opened=bool(opened or r.get("_opened")))
     save(sid, r)
     return r
 
@@ -294,8 +300,8 @@ def hook():
     except ValueError:
         return
     r = load(sid) if sid else None
-    if not r or time.time() - r.get("_at", 0) < MIN_GAP:
-        return  # not watched (never recapped) or updated a moment ago
+    if not r or not r.get("_opened") or time.time() - r.get("_at", 0) < MIN_GAP:
+        return  # never opened by the user, or updated a moment ago
     subprocess.Popen(
         [sys.executable, os.path.abspath(__file__), sid, "--update-only"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -328,7 +334,7 @@ def follow(sid, quiet_for=4):
     signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
     if not load(sid):
         print(c("90", "  first read of this session, ~25 s…"))
-        recap(sid, quiet=True)
+    recap(sid, quiet=True, opened=True)
     while True:
         try:
             shown, last_size, last_change, status = follow_tick(
@@ -445,7 +451,7 @@ def main():
     sid = a.session or herdr_session(a.pane)[0]
     if a.follow:
         return follow(sid)
-    r = recap(sid, a.fresh)
+    r = recap(sid, a.fresh, opened=True)
     if a.json:
         print(json.dumps(r, indent=1))
     else:
