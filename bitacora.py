@@ -16,8 +16,12 @@ tree in the background, so the popup opens instantly.
 """
 import argparse, glob, json, os, re, subprocess, sys, textwrap, time
 
-# ~/.claude-personal holds sessions started with CLAUDE_CONFIG_DIR=~/.claude-personal (Mac alias claude-me)
-PROJECTS_DIRS = [os.path.expanduser(p) for p in ("~/.claude/projects", "~/.claude-personal/projects")]
+# Claude Code keeps transcripts in <config dir>/projects: the default ~/.claude, $CLAUDE_CONFIG_DIR,
+# and any other ~/.claude-* config dirs (several accounts or profiles side by side)
+PROJECTS_DIRS = list(dict.fromkeys(
+    [os.path.expanduser("~/.claude/projects")]
+    + ([os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects")] if os.environ.get("CLAUDE_CONFIG_DIR") else [])
+    + sorted(glob.glob(os.path.expanduser("~/.claude-*/projects")))))
 CACHE = os.path.expanduser("~/.cache/bitacora")
 MAX_CHARS = 140_000
 MIN_GAP = 90  # seconds between background updates of one session
