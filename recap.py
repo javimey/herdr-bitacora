@@ -219,29 +219,83 @@ def render_tty(r):
     print()
 
 
-def render_flat(r):
-    """Compact panel view: one line per topic, items only for the active one."""
+ANIM = not os.environ.get("RECAP_NO_ANIM")
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+FILL = "○◔◑◕✔"                      # an item turning done fills in
+GLOW = [229, 222, 179, 137, 95, 59, 238]   # 256-colour fade for changed lines, bright → dim
+
+
+def shimmer(text, t):
+    """A light band sweeping across the text, like Claude Code's own spinner."""
+    if not ANIM:
+        return c("36", text)
+    pos = (t * 14) % (len(text) + 8) - 4
+    out = []
+    for i, ch in enumerate(text):
+        d = abs(i - pos)
+        out.append(f"\033[38;5;{195 if d < 1 else 117 if d < 2.5 else 74}m{ch}")
+    return "".join(out) + "\033[0m"
+
+
+def flat_keys(r):
+    """Every line that can change, keyed by what it is, with its status."""
+    keys = {}
+    for t in r.get("threads", []):
+        keys[("t", t["title"])] = t["status"]
+        for i in t["items"]:
+            keys[("i", t["title"], i["text"])] = i["status"]
+    return keys
+
+
+def flat_lines(r, fx=None, now=0.0):
+    """Compact panel view as lines: one per topic, items only for the active one.
+    fx maps a line key to (changed_at, old_status) for the glow / fill-in animation."""
     import shutil
+    fx = fx or {}
     w = min(shutil.get_terminal_size((80, 40)).columns, 110)
     cut = lambda t, n: t if len(t) <= n else t[: n - 1] + "…"
-    print(c("1", "  " + cut(r["title"], w - 4)) + "\n")
+    out = [c("1", "  " + cut(r["title"], w - 4)), ""]
+
+    def deco(key, status, line):
+        if key not in fx:
+            return line
+        age = now - fx[key][0]
+        mark = c("33", " ✦")
+        if not ANIM or age >= len(GLOW) * 0.18:
+            return line + mark
+        bg = GLOW[int(age / 0.18)]
+        return f"\033[48;5;{bg}m" + line.replace("\033[0m", f"\033[0m\033[48;5;{bg}m") + "\033[K\033[0m" + mark
+
+    def icon(key, status):
+        if ANIM and key in fx and status == "done" and fx[key][1] != "done":
+            k = int((now - fx[key][0]) / 0.12)
+            if k < len(FILL) - 1:
+                return c(COLOR["done"], FILL[k])
+        return c(COLOR[status], ICON[status])
+
     threads = r["threads"]
     active = next((t for t in threads if t["status"] == "active"), threads[-1] if threads else None)
     for t in threads:
-        st = t["status"]
+        st, key = t["status"], ("t", t["title"])
         n_open = sum(i["status"] in ("open", "blocked") for i in t["items"])
         tail = f"  {n_open} open" if n_open and t is not active else ""
-        title = cut(t["title"], w - 6 - len(tail))
+        title = cut(t["title"], w - 8 - len(tail))
         dim = "90" if st in ("done", "dropped") else COLOR[st]
-        print(f"  {c(COLOR[st], ICON[st])} {c(dim, title)}{c('33', tail)}")
+        out.append(deco(key, st, f"  {icon(key, st)} {c(dim, title)}{c('33', tail)}"))
         if t is active:
             for it in t["items"]:
-                s = it["status"]
-                print(f"      {c(COLOR[s], ICON[s])} {c('90' if s in ('done', 'dropped') else '0', cut(it['text'], w - 10))}")
-    print()
+                s, k = it["status"], ("i", t["title"], it["text"])
+                line = f"      {icon(k, s)} {c('90' if s in ('done', 'dropped') else '0', cut(it['text'], w - 12))}"
+                out.append(deco(k, s, line))
+    out.append("")
     for label, code, text in (("▶ Left off: ", "36;1", r["left_off"]), ("→ Next: ", "1", r["next"])):
         body = textwrap.fill(text, w - 4, initial_indent=" " * (2 + len(label)), subsequent_indent="    ")
-        print("  " + c(code, label) + body.lstrip())
+        out.extend(("  " + c(code, label) + body.lstrip()).split("\n"))
+    return out
+
+
+def render_flat(r):
+    print("\n".join(flat_lines(r)))
 
 
 def state_path(sid):
@@ -274,8 +328,9 @@ def recap(sid, fresh=False, quiet=False, opened=False):
             r["_opened"] = True
             save(sid, r)
         return r
-    if not quiet:
-        print(c("90", f"  {'updating' if r else 'reading'} session {sid[:8]}…"), file=sys.stderr)
+    stop = None
+    if not quiet and sys.stderr.isatty() or (not quiet and os.environ.get("FORCE_COLOR")):
+        stop = spinner(f"{'updating' if r else 'reading'} session {sid[:8]}")
     if r:
         new, end = condense(path, r["_offset"])
         if new.strip():  # only tool noise since last time: nothing to ask
@@ -287,10 +342,31 @@ def recap(sid, fresh=False, quiet=False, opened=False):
         if len(text) < 300:
             sys.exit(f"session {sid[:8]} has no conversation yet")
         r = ask_haiku(PROMPT + text)
+    if stop:
+        stop()
     r.update(session_id=sid, updated=os.path.getmtime(path), _offset=end, _at=time.time(),
              _opened=bool(opened or r.get("_opened")))
     save(sid, r)
     return r
+
+
+def spinner(label):
+    """Animated 'working' line on stderr; returns a function that stops and erases it."""
+    import threading
+    done = threading.Event()
+    t0 = time.time()
+
+    def run():
+        while not done.wait(0.08):
+            now = time.time()
+            sp = SPIN[int(now * 12) % len(SPIN)] if ANIM else "…"
+            sys.stderr.write(f"\r\033[K  \033[36m{sp}\033[0m {shimmer(f'{label} · {int(now - t0)} s', now)}")
+            sys.stderr.flush()
+        sys.stderr.write("\r\033[K")
+        sys.stderr.flush()
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return lambda: (done.set(), th.join())
 
 
 def hook():
@@ -326,56 +402,71 @@ def locked_update(sid):
 
 
 def follow(sid, quiet_for=4):
-    """Side-panel mode: keep the tree on screen and redraw whenever it changes."""
-    import signal
+    """Side-panel mode: redraw in place; animate while updating and after a change."""
+    import signal, threading
     path = find_transcript(sid)
-    shown, last_size, last_change, status = None, -1, time.time(), ""
-    resized = [False]
+    resized = [True]
     signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
-    if not load(sid):
-        print(c("90", "  first read of this session, ~25 s…"))
-    recap(sid, quiet=True, opened=True)
+    sys.stdout.write("\033[?25l")  # hide the cursor while the panel runs
+    first = load(sid) is None
+    job = threading.Thread(target=recap, args=(sid,), kwargs=dict(quiet=True, opened=True), daemon=True)
+    job.start()
+    t0 = time.time()
+    while job.is_alive():  # first read (or catching up): spinner over an empty panel
+        frame(None, f"{'first read of this session' if first else 'catching up'} · {int(time.time() - t0)} s", time.time())
+        time.sleep(0.08)
+    r = load(sid) or {}
+    fx, last_size, last_change, err = {}, -1, time.time(), ""
     while True:
         try:
-            shown, last_size, last_change, status = follow_tick(
-                sid, path, shown, last_size, last_change, status, resized, quiet_for)
+            size = os.path.getsize(path)
+            if size != last_size:
+                last_size, last_change = size, time.time()
+            behind = size > r.get("_offset", 0)
+            if behind and time.time() - last_change > quiet_for:
+                old = flat_keys(r)
+                job = threading.Thread(target=locked_update, args=(sid,), daemon=True)
+                job.start()
+                t0 = time.time()
+                while job.is_alive():
+                    frame(r, f"updating · {int(time.time() - t0)} s", time.time(), fx)
+                    time.sleep(0.08)
+                r = load(sid) or r
+                now = time.time()
+                fx = {k: (now, old.get(k)) for k, v in flat_keys(r).items() if old.get(k) != v}
+                err = ""
+            now = time.time()
+            animating = ANIM and any(now - t < len(GLOW) * 0.18 for t, _ in fx.values())
+            frame(r, err or ("new turns pending" if behind else ""), now, fx)
+            time.sleep(0.06 if animating else 1.0)
         except (Exception, SystemExit) as e:  # keep the panel alive; show what went wrong
-            sys.stdout.write("\033[H\033[2J")
-            print(c("31", f"  recap error: {e}"), c("90", "\n  retrying…"))
-            shown = None
+            err = c("31", f"error: {e}")
+            frame(r, err, time.time(), fx)
             time.sleep(10)
-        time.sleep(1.5)
 
 
-def follow_tick(sid, path, shown, last_size, last_change, status, resized, quiet_for):
-    if True:
-        size = os.path.getsize(path)
-        if size != last_size:
-            last_size, last_change = size, time.time()
-        r = load(sid) or {}
-        behind = size > r.get("_offset", 0)
-        # update once the session has been quiet a few seconds (a reply has finished)
-        if behind and time.time() - last_change > quiet_for:
-            status = "updating…"
-            draw(r, status)
-            locked_update(sid)
-            r, status = load(sid) or r, ""
-            shown = None
-        mtime = r.get("_at")
-        if mtime != shown or resized[0]:
-            draw(r, "new turns pending" if behind else status)
-            shown, resized[0] = mtime, False
-        return shown, last_size, last_change, status
+def frame(r, status, now, fx=None):
+    """Draw the whole panel in place (no clear, so no flicker)."""
+    import shutil
+    rows = shutil.get_terminal_size((80, 40)).lines
+    lines = flat_lines(r, fx, now) if r else ["", ""]
+    busy = status.startswith(("updating", "first read", "catching up"))
+    if busy:
+        spin = c("36", SPIN[int(now * 12) % len(SPIN)]) if ANIM else "…"
+        foot = f"  {spin} {shimmer(status, now)}"
+    else:
+        age = int(now - (r or {}).get("_at", now))
+        stamp = f"updated {age // 60} min ago" if age >= 60 else "updated just now"
+        foot = c("90", f"  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes")
+    lines = lines + ["", foot]
+    if len(lines) > rows:  # keep the end (current topic, left off, next) in view
+        lines = lines[:2] + lines[len(lines) - rows + 2:]
+    sys.stdout.write("\033[H" + "\n".join(l + "\033[K" for l in lines) + "\033[J")
+    sys.stdout.flush()
 
 
 def draw(r, status=""):
-    sys.stdout.write("\033[H\033[2J")
-    if r:
-        render_flat(r)
-        age = int(time.time() - r.get("_at", time.time()))
-        stamp = f"updated {age // 60} min ago" if age >= 60 else "updated just now"
-        print(c("90", f"\n  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes"))
-    sys.stdout.flush()
+    frame(r, status, time.time())
 
 
 def side():
@@ -435,6 +526,7 @@ def main():
     ap.add_argument("--all", action="store_true", help="every Herdr agent pane -> --html board")
     ap.add_argument("--hook", action="store_true", help="Claude Code Stop hook entry point")
     ap.add_argument("--follow", action="store_true", help="live view that redraws as the session moves")
+    ap.add_argument("--pager", action="store_true", help="popup mode: spinner while reading, then less")
     ap.add_argument("--side", action="store_true", help="toggle a live --follow panel beside the focused Herdr pane")
     ap.add_argument("--update-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--lock", help=argparse.SUPPRESS)
@@ -451,6 +543,15 @@ def main():
     sid = a.session or herdr_session(a.pane)[0]
     if a.follow:
         return follow(sid)
+    if a.pager:
+        import io, contextlib
+        os.environ["FORCE_COLOR"] = "1"
+        r = recap(sid, a.fresh, opened=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            render_tty(r)
+        subprocess.run(["less", "-R"], input=buf.getvalue(), text=True)
+        return
     r = recap(sid, a.fresh, opened=True)
     if a.json:
         print(json.dumps(r, indent=1))
