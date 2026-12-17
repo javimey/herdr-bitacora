@@ -190,6 +190,31 @@ def render_tty(r):
     print()
 
 
+def render_flat(r):
+    """Compact panel view: one line per topic, items only for the active one."""
+    import shutil
+    w = min(shutil.get_terminal_size((80, 40)).columns, 110)
+    cut = lambda t, n: t if len(t) <= n else t[: n - 1] + "…"
+    print(c("1", "  " + cut(r["title"], w - 4)) + "\n")
+    threads = r["threads"]
+    active = next((t for t in threads if t["status"] == "active"), threads[-1] if threads else None)
+    for t in threads:
+        st = t["status"]
+        n_open = sum(i["status"] in ("open", "blocked") for i in t["items"])
+        tail = f"  {n_open} open" if n_open and t is not active else ""
+        title = cut(t["title"], w - 6 - len(tail))
+        dim = "90" if st in ("done", "dropped") else COLOR[st]
+        print(f"  {c(COLOR[st], ICON[st])} {c(dim, title)}{c('33', tail)}")
+        if t is active:
+            for it in t["items"]:
+                s = it["status"]
+                print(f"      {c(COLOR[s], ICON[s])} {c('90' if s in ('done', 'dropped') else '0', cut(it['text'], w - 10))}")
+    print()
+    for label, code, text in (("▶ Left off: ", "36;1", r["left_off"]), ("→ Next: ", "1", r["next"])):
+        body = textwrap.fill(text, w - 4, initial_indent=" " * (2 + len(label)), subsequent_indent="    ")
+        print("  " + c(code, label) + body.lstrip())
+
+
 def state_path(sid):
     return f"{CACHE}/{sid}.json"
 
@@ -298,10 +323,10 @@ def follow(sid, quiet_for=4):
 def draw(r, status=""):
     sys.stdout.write("\033[H\033[2J")
     if r:
-        render_tty(r)
+        render_flat(r)
         age = int(time.time() - r.get("_at", time.time()))
         stamp = f"updated {age // 60} min ago" if age >= 60 else "updated just now"
-        print(c("90", f"  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes"))
+        print(c("90", f"\n  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes"))
     sys.stdout.flush()
 
 
