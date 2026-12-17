@@ -138,6 +138,34 @@ def condense(path, start=0):
     return out, end
 
 
+SYNONYMS = {"paused": "blocked", "waiting": "blocked", "on_hold": "blocked", "pending": "open",
+            "in_progress": "open", "in progress": "open", "todo": "open", "started": "open",
+            "completed": "done", "complete": "done", "finished": "done", "resolved": "done",
+            "abandoned": "dropped", "cancelled": "dropped", "canceled": "dropped", "current": "active"}
+
+
+def normalize(r):
+    """Haiku sometimes invents statuses ("paused"…): map them onto the five we draw."""
+    def fix(s, allowed):
+        s = str(s or "open").strip().lower()
+        s = SYNONYMS.get(s, s)
+        return s if s in allowed else "open"
+    for t in r.get("threads", []):
+        t["status"] = fix(t.get("status"), ICON)
+        t.setdefault("title", "?")
+        t["items"] = [i for i in t.get("items", []) if isinstance(i, dict)]
+        for i in t["items"]:
+            i["status"] = fix(i.get("status"), ("done", "open", "dropped", "blocked"))
+            i.setdefault("text", "?")
+    r.setdefault("threads", [])
+    act = [t for t in r["threads"] if t["status"] == "active"]
+    for t in act[:-1]:  # only the latest active thread keeps the ▶
+        t["status"] = "open"
+    for k in ("title", "one_liner", "left_off", "next"):
+        r.setdefault(k, "")
+    return r
+
+
 def ask_haiku(prompt):
     res = subprocess.run(
         ["claude", "-p", "--model", "haiku", "--output-format", "text",
@@ -148,7 +176,7 @@ def ask_haiku(prompt):
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         sys.exit(f"Haiku gave no JSON:\n{raw[:500]}\n{res.stderr[:500]}")
-    return json.loads(m.group(0))
+    return normalize(json.loads(m.group(0)))
 
 
 ICON = {"done": "✔", "open": "○", "dropped": "✖", "blocked": "⏸", "active": "▶"}
@@ -222,7 +250,7 @@ def state_path(sid):
 
 def load(sid):
     try:
-        return json.load(open(state_path(sid)))
+        return normalize(json.load(open(state_path(sid))))
     except (OSError, ValueError):
         return None
 
@@ -302,6 +330,19 @@ def follow(sid, quiet_for=4):
         print(c("90", "  first read of this session, ~25 s…"))
         recap(sid, quiet=True)
     while True:
+        try:
+            shown, last_size, last_change, status = follow_tick(
+                sid, path, shown, last_size, last_change, status, resized, quiet_for)
+        except (Exception, SystemExit) as e:  # keep the panel alive; show what went wrong
+            sys.stdout.write("\033[H\033[2J")
+            print(c("31", f"  recap error: {e}"), c("90", "\n  retrying…"))
+            shown = None
+            time.sleep(10)
+        time.sleep(1.5)
+
+
+def follow_tick(sid, path, shown, last_size, last_change, status, resized, quiet_for):
+    if True:
         size = os.path.getsize(path)
         if size != last_size:
             last_size, last_change = size, time.time()
@@ -318,7 +359,7 @@ def follow(sid, quiet_for=4):
         if mtime != shown or resized[0]:
             draw(r, "new turns pending" if behind else status)
             shown, resized[0] = mtime, False
-        time.sleep(1.5)
+        return shown, last_size, last_change, status
 
 
 def draw(r, status=""):
