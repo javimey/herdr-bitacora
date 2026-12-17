@@ -1,0 +1,25 @@
+{
+ "title": "Checkout redesign and payment bug",
+ "one_liner": "Redesigning the checkout page, which turned into chasing a double-charge bug and a side trip into email receipts.",
+ "threads": [
+  {"id": "t1", "parent": null, "forked_because": null, "title": "New checkout layout", "status": "done",
+   "items": [{"text": "One-page form with summary on the right", "status": "done"},
+             {"text": "Address autocomplete added", "status": "done"},
+             {"text": "Mobile layout checked on iPhone SE", "status": "done"}]},
+  {"id": "t2", "parent": "t1", "forked_because": "test order was charged twice", "title": "Double-charge bug", "status": "done",
+   "items": [{"text": "Pay button fired twice on slow networks", "status": "done"},
+             {"text": "Idempotency key on payment intent", "status": "done"},
+             {"text": "Refund the two test charges", "status": "open"}]},
+  {"id": "t3", "parent": "t1", "forked_because": "side question about receipts", "title": "Email receipts", "status": "dropped",
+   "items": [{"text": "HTML receipt template", "status": "dropped"},
+             {"text": "Use the provider's receipts instead", "status": "done"}]},
+  {"id": "t4", "parent": "t2", "forked_because": "bug fixed, back to shipping", "title": "Release to production", "status": "active",
+   "items": [{"text": "Feature flag at 10%", "status": "done"},
+             {"text": "Conversion dashboard", "status": "done"},
+             {"text": "Watch error rate for a day", "status": "open"},
+             {"text": "Roll out to 100%", "status": "blocked"}]}
+ ],
+ "left_off": "The checkout is live for 10% of users and the agent is watching the error rate.",
+ "next": "Check tomorrow's error rate and, if clean, roll the flag out to everyone.",
+ "_at": 0
+}

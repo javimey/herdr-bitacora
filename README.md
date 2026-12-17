@@ -1,9 +1,16 @@
-# Bitácora
+<h1 align="center">Bitácora</h1>
 
-*"Where were we?"* for Claude Code sessions running in [Herdr](https://herdr.dev).
+<p align="center"><b>"Where were we?" for Claude Code sessions in <a href="https://herdr.dev">Herdr</a>.</b><br>
+One key shows any session as a map of topics: what got done, what's still open, and where you left off.</p>
+
+<p align="center">
+  <img src="docs/popup.svg" alt="Popup: a session as a branch tree of topics marked done, open, blocked or dropped" width="62%">
+  &nbsp;
+  <img src="docs/panel.svg" alt="Live side panel: one line per topic, the line that just changed glowing" width="34%">
+</p>
 
 If you keep many Claude Code sessions open and come back to them days later, Bitácora (Spanish for a ship's
-logbook) gives you a quick view of each one. It lists the topics the conversation went through, each marked
+logbook) shows you where each one stands. It lists the topics the conversation went through, each marked
 ✔ done, ○ open, ⏸ blocked or ✖ dropped, with ▶ on the one it ended on. It also says where you left off and
 suggests what to say next. Claude Haiku writes the summary.
 
@@ -73,6 +80,11 @@ RECAP_NO_ANIM=1           turn animations off
 
 Recaps are stored in `~/.cache/bitacora/<session-id>.json`. Panel errors are logged to `errors.log` in the
 same folder.
+
+## Screenshots
+
+The images above are drawn from a made-up session (`docs/demo.json`). To redraw them, run
+`python3 docs/make_screenshots.py` (needs `rich`).
 
 ## Caveats
 
