@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""recap — "where were we?" for a Claude Code session.
+"""bitacora — "where were we?" for Claude Code sessions in Herdr (repo: herdr-bitacora).
 
 Reads a session transcript, asks Haiku for a branch tree of what was done,
 left open or dropped, and prints it in the terminal (or as HTML).
 
-  recap.py                 # the focused Herdr pane's session
-  recap.py <session-id>    # any session
-  recap.py --pane w3:p4    # a given Herdr pane
-  recap.py --html out.html # also write an HTML view
-  recap.py --fresh         # full re-read instead of an incremental update
+  bitacora.py                 # the focused Herdr pane's session
+  bitacora.py <session-id>    # any session
+  bitacora.py --pane w3:p4    # a given Herdr pane
+  bitacora.py --html out.html # also write an HTML view
+  bitacora.py --fresh         # full re-read instead of an incremental update
 
 Watching: the first recap of a session is a full read. After that the session is
-"watched": a Claude Code Stop hook (recap.py --hook) adds the new turns to the
+"watched": a Claude Code Stop hook (bitacora.py --hook) adds the new turns to the
 tree in the background, so the popup opens instantly.
 """
 import argparse, glob, json, os, re, subprocess, sys, textwrap, time
 
 # ~/.claude-personal holds sessions started with CLAUDE_CONFIG_DIR=~/.claude-personal (Mac alias claude-me)
 PROJECTS_DIRS = [os.path.expanduser(p) for p in ("~/.claude/projects", "~/.claude-personal/projects")]
-CACHE = os.path.expanduser("~/.cache/session-recap")
+CACHE = os.path.expanduser("~/.cache/bitacora")
 MAX_CHARS = 140_000
 MIN_GAP = 90  # seconds between background updates of one session
 # non-interactive shells (ssh, Herdr popups) often lack ~/.local/bin in PATH
@@ -401,16 +401,40 @@ def locked_update(sid):
     return True
 
 
+def log_error(where):
+    """Append the current exception to ~/.cache/bitacora/errors.log."""
+    import traceback
+    os.makedirs(CACHE, exist_ok=True)
+    with open(f"{CACHE}/errors.log", "a") as f:
+        f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {where}\n{traceback.format_exc()}\n")
+
+
+def in_background(fn, *args, **kw):
+    """Run fn in a thread; an error is kept (and logged), never printed over the panel."""
+    import threading
+    box = {}
+
+    def run():
+        try:
+            fn(*args, **kw)
+        except BaseException as e:
+            box["error"] = e
+            log_error(fn.__name__)
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return th, box
+
+
 def follow(sid, quiet_for=4):
     """Side-panel mode: redraw in place; animate while updating and after a change."""
-    import signal, threading
+    import signal
     path = find_transcript(sid)
     resized = [True]
     signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
     sys.stdout.write("\033[?25l")  # hide the cursor while the panel runs
     first = load(sid) is None
-    job = threading.Thread(target=recap, args=(sid,), kwargs=dict(quiet=True, opened=True), daemon=True)
-    job.start()
+    sys.stderr = open(os.devnull, "w")  # nothing may write over the panel; errors go to errors.log
+    job, box = in_background(recap, sid, quiet=True, opened=True)
     t0 = time.time()
     while job.is_alive():  # first read (or catching up): spinner over an empty panel
         frame(None, f"{'first read of this session' if first else 'catching up'} · {int(time.time() - t0)} s", time.time())
@@ -425,8 +449,7 @@ def follow(sid, quiet_for=4):
             behind = size > r.get("_offset", 0)
             if behind and time.time() - last_change > quiet_for:
                 old = flat_keys(r)
-                job = threading.Thread(target=locked_update, args=(sid,), daemon=True)
-                job.start()
+                job, box = in_background(locked_update, sid)
                 t0 = time.time()
                 while job.is_alive():
                     frame(r, f"updating · {int(time.time() - t0)} s", time.time(), fx)
@@ -434,13 +457,14 @@ def follow(sid, quiet_for=4):
                 r = load(sid) or r
                 now = time.time()
                 fx = {k: (now, old.get(k)) for k, v in flat_keys(r).items() if old.get(k) != v}
-                err = ""
+                err = c("31", f"update failed: {str(box['error'])[:60]} (errors.log)") if "error" in box else ""
             now = time.time()
             animating = ANIM and any(now - t < len(GLOW) * 0.18 for t, _ in fx.values())
             frame(r, err or ("new turns pending" if behind else ""), now, fx)
             time.sleep(0.06 if animating else 1.0)
         except (Exception, SystemExit) as e:  # keep the panel alive; show what went wrong
-            err = c("31", f"error: {e}")
+            log_error("panel")
+            err = c("31", f"error: {str(e)[:60]} (errors.log)")
             frame(r, err, time.time(), fx)
             time.sleep(10)
 
@@ -457,7 +481,7 @@ def frame(r, status, now, fx=None):
     else:
         age = int(now - (r or {}).get("_at", now))
         stamp = f"updated {age // 60} min ago" if age >= 60 else "updated just now"
-        foot = c("90", f"  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes")
+        foot = c("90", f"  bitácora · {stamp}{' · ' + status if status else ''} · Ctrl+B A closes")
     lines = lines + ["", foot]
     if len(lines) > rows:  # keep the end (current topic, left off, next) in view
         lines = lines[:2] + lines[len(lines) - rows + 2:]

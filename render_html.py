@@ -101,8 +101,8 @@ def write(recaps, path):
         del r["_all"]
     opens = sum(i["status"] in ("open", "blocked") for r in recaps for t in r["threads"] for i in t["items"])
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Where were we?</title><meta name="claude:search" content="A board of open coding-agent sessions, each summarised as a branch tree of topics marked done, open, blocked or dropped. Each card shows where the session left off and a suggested next prompt to copy. Like a git branch graph for conversations."><style>{CSS}</style></head><body>
-<div class="top"><h1>Where were we?</h1><span class="mut">{len(recaps)} sessions · {opens} loose ends</span>
+<title>Bitácora</title><meta name="claude:search" content="A board of open coding-agent sessions, each summarised as a branch tree of topics marked done, open, blocked or dropped. Each card shows where the session left off and a suggested next prompt to copy. Like a git branch graph for conversations."><style>{CSS}</style></head><body>
+<div class="top"><h1>Bitácora</h1><span class="mut">{len(recaps)} sessions · {opens} loose ends</span>
 <label class="mut">sort <select><option value="open">most loose ends</option><option value="t">most recent</option></select></label>
 <div class="legend"><i style="color:var(--done)">✔ done</i><i style="color:var(--open)">○ open</i><i style="color:var(--blocked)">⏸ blocked</i><i style="color:var(--dropped)">✖ dropped</i><i style="color:var(--active)">▶ where it ended</i></div></div>
 <main>{cards}</main><script>{JS}</script></body></html>"""
