@@ -1,0 +1,80 @@
+# Bitácora
+
+*"Where were we?"* for Claude Code sessions running in [Herdr](https://herdr.dev).
+
+If you keep many Claude Code sessions open and come back to them days later, Bitácora (Spanish for a ship's
+logbook) gives you a quick view of each one. It lists the topics the conversation went through, each marked
+✔ done, ○ open, ⏸ blocked or ✖ dropped, with ▶ on the one it ended on. It also says where you left off and
+suggests what to say next. Claude Haiku writes the summary.
+
+> Not affiliated with Herdr. `herdr-bitacora` is a community add-on that uses Herdr's CLI and key bindings.
+
+## What you get
+
+- **Popup** (`Ctrl+B a`): the full branch tree of the focused pane's session.
+- **Live side panel** (`Ctrl+B Shift+A`, toggle): a flat list, one line per topic, that updates a few
+  seconds after each reply. Changed lines glow briefly, so you can see what's new.
+- **Board** (`bitacora --all --html board.html`): one card per open session in an HTML page.
+
+A session is tracked only after you open it once. The first open reads the whole transcript (about 25 s).
+After that, a Claude Code `Stop` hook sends Haiku only the new turns (about 5 s), so the popup opens
+instantly.
+
+## Requirements
+
+- Herdr, with Claude Code running in its panes
+- Python 3.9+
+- The `claude` CLI, logged in (Bitácora calls `claude -p --model haiku`, so it uses your own plan)
+
+## Install
+
+```sh
+git clone https://github.com/javimey/herdr-bitacora ~/Projects/herdr-bitacora
+ln -s ~/Projects/herdr-bitacora/bitacora.py ~/.local/bin/bitacora
+```
+
+Add the keys to `~/.config/herdr/config.toml`, then run `herdr server reload-config`:
+
+```toml
+[[keys.command]]
+key = "prefix+a"
+type = "popup"
+command = "python3 ~/Projects/herdr-bitacora/bitacora.py --pager"
+width = "85%"
+height = "85%"
+
+[[keys.command]]
+key = "prefix+shift+a"
+type = "shell"
+command = "python3 ~/Projects/herdr-bitacora/bitacora.py --side"
+```
+
+Add the hook to `~/.claude/settings.json` (merge it with any hooks you already have):
+
+```json
+{ "hooks": { "Stop": [ { "hooks": [
+  { "type": "command", "command": "python3 ~/Projects/herdr-bitacora/bitacora.py --hook", "timeout": 10 }
+] } ] } }
+```
+
+If you attach with `herdr --remote`, add `--remote-keybindings server`. In remote mode Herdr ignores the
+client's custom command keys, so the keys must live on the server.
+
+## Command line
+
+```
+bitacora                  recap of the focused Herdr pane's session
+bitacora <session-id>     any session
+bitacora --side           toggle the live panel
+bitacora --all            HTML board of every open session
+bitacora --fresh          full re-read instead of an incremental update
+RECAP_NO_ANIM=1           turn animations off
+```
+
+Recaps are stored in `~/.cache/bitacora/<session-id>.json`. Panel errors are logged to `errors.log` in the
+same folder.
+
+## Caveats
+
+- It's a summary by a small model, and it can be wrong. Check the session before you rely on a ✔.
+- The transcript format is Claude Code's internal JSONL, which can change between versions.
