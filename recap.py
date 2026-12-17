@@ -46,8 +46,8 @@ Reply with ONLY this JSON, no prose, no code fences:
      "title": "few words", "status": "done|open|dropped|blocked|active",
      "items": [{"text": "few words", "status": "done|open|dropped|blocked"}]}
   ],
-  "left_off": "one sentence, third person (the user / the agent): the exact last point",
-  "next": "one sentence: the most useful thing to say to the agent to resume"
+  "left_off": "one short sentence, max 20 words, third person (the user / the agent): the exact last point",
+  "next": "one short sentence, max 20 words: the most useful thing to say to the agent to resume"
 }
 Threads in chronological order. Keep items to the facts that matter; at most 6 per thread.
 
@@ -59,8 +59,9 @@ UPDATE_PROMPT = """You keep a recap of a working session between a user and a co
 Below is the CURRENT RECAP, then the NEW PART of the session since it was written.
 Return the updated recap in the same JSON shape: tick items that are now done, add new items,
 add a new thread (with parent and forked_because) when the conversation jumped to a new topic,
-mark threads dropped when abandoned, move "active" to the thread the session is now on,
-and rewrite left_off and next. Keep existing ids. Keep items a few words, at most 6 per thread.
+mark threads dropped when abandoned, move "active" to the thread the session is now on
+(exactly one thread is active, usually the last), and rewrite left_off and next as one
+short sentence each, max 20 words. Keep existing ids. Keep items a few words, at most 6 per thread.
 Reply with ONLY the JSON, no prose, no code fences.
 
 CURRENT RECAP:
