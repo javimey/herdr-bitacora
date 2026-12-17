@@ -184,8 +184,10 @@ def render_tty(r):
 
     for root in kids.get(None, []):
         walk(root, "  ", True)
-    print("\n  " + c("36;1", "▶ Left off: ") + r["left_off"])
-    print("  " + c("1", "→ Next: ") + r["next"] + "\n")
+    for label, code, text in (("▶ Left off: ", "36;1", r["left_off"]), ("→ Next: ", "1", r["next"])):
+        body = textwrap.fill(text, w - 4, initial_indent=" " * (2 + len(label)), subsequent_indent="    ")
+        print(("\n" if code != "1" else "") + "  " + c(code, label) + body.lstrip())
+    print()
 
 
 def state_path(sid):
@@ -240,17 +242,89 @@ def hook():
     r = load(sid) if sid else None
     if not r or time.time() - r.get("_at", 0) < MIN_GAP:
         return  # not watched (never recapped) or updated a moment ago
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), sid, "--update-only"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+
+
+def locked_update(sid):
+    """Incremental update unless another process (hook or panel) is already on it."""
     lock = state_path(sid) + ".lock"
     try:
         if time.time() - os.path.getmtime(lock) < 300:
-            return  # an update is already running
+            return False
     except OSError:
         pass
     open(lock, "w").close()
-    subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), sid, "--update-only", "--lock", lock],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True)
+    try:
+        recap(sid, quiet=True)
+    finally:
+        if os.path.exists(lock):
+            os.remove(lock)
+    return True
+
+
+def follow(sid, quiet_for=4):
+    """Side-panel mode: keep the tree on screen and redraw whenever it changes."""
+    import signal
+    path = find_transcript(sid)
+    shown, last_size, last_change, status = None, -1, time.time(), ""
+    resized = [False]
+    signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
+    if not load(sid):
+        print(c("90", "  first read of this session, ~25 s…"))
+        recap(sid, quiet=True)
+    while True:
+        size = os.path.getsize(path)
+        if size != last_size:
+            last_size, last_change = size, time.time()
+        r = load(sid) or {}
+        behind = size > r.get("_offset", 0)
+        # update once the session has been quiet a few seconds (a reply has finished)
+        if behind and time.time() - last_change > quiet_for:
+            status = "updating…"
+            draw(r, status)
+            locked_update(sid)
+            r, status = load(sid) or r, ""
+            shown = None
+        mtime = r.get("_at")
+        if mtime != shown or resized[0]:
+            draw(r, "new turns pending" if behind else status)
+            shown, resized[0] = mtime, False
+        time.sleep(1.5)
+
+
+def draw(r, status=""):
+    sys.stdout.write("\033[H\033[2J")
+    if r:
+        render_tty(r)
+        age = int(time.time() - r.get("_at", time.time()))
+        stamp = f"updated {age // 60} min ago" if age >= 60 else "updated just now"
+        print(c("90", f"  {stamp}{' · ' + status if status else ''} · Ctrl+B A closes"))
+    sys.stdout.flush()
+
+
+def side():
+    """Toggle a live recap panel to the right of the focused agent pane."""
+    sid, _ = herdr_session()
+    agents = json.loads(subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout)["result"]["agents"]
+    pane = next(a["pane_id"] for a in agents if a.get("focused"))
+    mark = f"{CACHE}/side-{pane.replace(':', '_')}"
+    try:
+        old = open(mark).read().strip()
+        os.remove(mark)
+        if subprocess.run(["herdr", "pane", "close", old], capture_output=True).returncode == 0:
+            return  # it was open: toggled off
+    except OSError:
+        pass
+    out = subprocess.run(["herdr", "pane", "split", pane, "--direction", "right", "--ratio", "0.65", "--no-focus"],
+                         capture_output=True, text=True).stdout
+    new = json.loads(out)["result"]["pane"]["pane_id"]
+    os.makedirs(CACHE, exist_ok=True)
+    open(mark, "w").write(new)
+    cmd = f"clear; exec env FORCE_COLOR=1 {sys.executable} {os.path.abspath(__file__)} {sid} --follow"
+    subprocess.run(["herdr", "pane", "send-text", new, cmd + "\n"], capture_output=True)
 
 
 def board(a):
@@ -287,6 +361,8 @@ def main():
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--all", action="store_true", help="every Herdr agent pane -> --html board")
     ap.add_argument("--hook", action="store_true", help="Claude Code Stop hook entry point")
+    ap.add_argument("--follow", action="store_true", help="live view that redraws as the session moves")
+    ap.add_argument("--side", action="store_true", help="toggle a live --follow panel beside the focused Herdr pane")
     ap.add_argument("--update-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--lock", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -294,15 +370,14 @@ def main():
     if a.hook:
         return hook()
     if a.update_only:
-        try:
-            recap(a.session, quiet=True)
-        finally:
-            if a.lock and os.path.exists(a.lock):
-                os.remove(a.lock)
-        return
+        return locked_update(a.session)
     if a.all:
         return board(a)
+    if a.side:
+        return side()
     sid = a.session or herdr_session(a.pane)[0]
+    if a.follow:
+        return follow(sid)
     r = recap(sid, a.fresh)
     if a.json:
         print(json.dumps(r, indent=1))
