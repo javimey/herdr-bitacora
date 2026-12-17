@@ -493,11 +493,24 @@ def draw(r, status=""):
     frame(r, status, time.time())
 
 
-def side():
-    """Toggle a live recap panel to the right of the focused agent pane."""
-    sid, _ = herdr_session()
+def side(pane=None):
+    """Toggle a live panel to the right of an agent pane (default: the focused one).
+    Pressed while the panel itself has focus, it closes that panel."""
     agents = json.loads(subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True).stdout)["result"]["agents"]
-    pane = next(a["pane_id"] for a in agents if a.get("focused"))
+    if not pane:
+        cur = json.loads(subprocess.run(["herdr", "pane", "current"], capture_output=True, text=True).stdout or "{}")
+        focused = next((a["pane_id"] for a in agents if a.get("focused")), None)
+        pane = focused or (cur.get("result", {}).get("pane", {}).get("pane_id"))
+    os.makedirs(CACHE, exist_ok=True)
+    for mark in glob.glob(f"{CACHE}/side-*"):  # focus is on a panel: close it
+        if open(mark).read().strip() == pane:
+            subprocess.run(["herdr", "pane", "close", pane], capture_output=True)
+            os.remove(mark)
+            return
+    agent = next((a for a in agents if a["pane_id"] == pane and a.get("agent_session")), None)
+    if not agent:
+        return  # not a Claude pane: nothing to show
+    sid = agent["agent_session"]["value"]
     mark = f"{CACHE}/side-{pane.replace(':', '_')}"
     try:
         old = open(mark).read().strip()
@@ -509,7 +522,6 @@ def side():
     out = subprocess.run(["herdr", "pane", "split", pane, "--direction", "right", "--ratio", "0.65", "--no-focus"],
                          capture_output=True, text=True).stdout
     new = json.loads(out)["result"]["pane"]["pane_id"]
-    os.makedirs(CACHE, exist_ok=True)
     open(mark, "w").write(new)
     cmd = f"clear; exec env FORCE_COLOR=1 {sys.executable} {os.path.abspath(__file__)} {sid} --follow"
     subprocess.run(["herdr", "pane", "send-text", new, cmd + "\n"], capture_output=True)
@@ -563,7 +575,7 @@ def main():
     if a.all:
         return board(a)
     if a.side:
-        return side()
+        return side(a.pane)
     sid = a.session or herdr_session(a.pane)[0]
     if a.follow:
         return follow(sid)
