@@ -31,6 +31,7 @@ CHUNK = int(os.environ.get("BITACORA_CHUNK", 280_000))   # condensed chars per c
 FINAL_CHARS, STEP_CHARS, USER_CHARS = 2500, 300, 1500    # per message: the turn's last reply gets the room
 MAX_ITEMS = 8  # per thread; the oldest finished items go first
 MIN_GAP = 90  # seconds between background updates of one session
+TRIVIAL = 800  # condensed chars: a new part this short, with no tool use, waits for the next update
 # non-interactive shells (ssh, Herdr popups) often lack ~/.local/bin in PATH
 os.environ["PATH"] = os.pathsep.join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin", ""]) + os.environ.get("PATH", "")
 
@@ -376,6 +377,8 @@ def ask(model, instructions, material):
             res = subprocess.run(
                 ["claude", "-p", "--model", model, "--output-format", "text",
                  "--system-prompt", instructions,
+                 # no tools: their definitions alone are ~20k tokens on every call
+                 "--tools", "",
                  "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"],
                 input=material + REMINDER + (" This is a retry: your last reply was not JSON." if attempt else ""),
                 capture_output=True, text=True, timeout=1500,
@@ -567,10 +570,12 @@ def save(sid, r):
     os.replace(tmp, state_path(sid))
 
 
-def recap(sid, fresh=False, quiet=False, opened=False):
+def recap(sid, fresh=False, quiet=False, opened=False, lazy=False):
     """Return an up-to-date recap: full read the first time, then only the new turns.
     opened=True means the user opened it (popup or panel): from then on the session is
-    tracked by the Stop hook. Recaps made for the board alone are never tracked."""
+    tracked. Recaps made for the board alone are never tracked.
+    lazy=True (background updates) leaves a trivial new part for the next update; the recap
+    then comes back with its _offset still behind the transcript."""
     path = find_transcript(sid)
     size = os.path.getsize(path)
     old = load(sid)
@@ -597,6 +602,8 @@ def recap(sid, fresh=False, quiet=False, opened=False):
     try:
         if r:
             new, end = condense(path, r["_offset"])
+            if lazy and new.strip() and len(new) < TRIVIAL and "[tools]" not in new:
+                return r  # a short exchange with no work in it: it goes in with the next update
             if new.strip():  # only tool noise since last time: nothing to ask
                 parts = chunks(new, CHUNK)
                 r = fold(r, parts, None, 1, len(parts))
@@ -643,7 +650,12 @@ def spinner(label):
 
 
 def hook():
-    """Claude Code Stop hook: refresh a watched session in the background, never block."""
+    """Optional Claude Code Stop hook: refresh a watched session after every turn, in the
+    background. Off unless BITACORA_EAGER=1: an open panel keeps its own session up to date, and
+    any other session catches up when the popup is opened, so nothing is spent on recaps of
+    sessions nobody is looking at."""
+    if os.environ.get("BITACORA_EAGER") != "1":
+        return
     try:
         sid = json.load(sys.stdin).get("session_id", "")
     except ValueError:
@@ -772,15 +784,18 @@ def follow(sid, quiet_for=4):
                 last_size, last_change, retry_at = size, time.time(), 0
             behind = size > r.get("_offset", 0)
             if behind and time.time() - last_change > quiet_for and time.time() >= retry_at:
-                job, box = in_background(locked_update, sid)
+                job, box = in_background(locked_update, sid, lazy=True)
                 t0 = time.time()
                 while job.is_alive():
                     frame(r, f"updating · {int(time.time() - t0)} s", time.time(), fx)
                     time.sleep(0.08)
                 err = c("31", f"update failed: {str(box['error'])[:60]} (errors.log)") if "error" in box else ""
                 # failed: try again in a few minutes or on the next turn, not every second;
-                # None: another process is on it, its recap shows up through stamp()
-                retry_at = time.time() + (300 if err else 2 if box.get("result") is None else 0)
+                # None: another process is on it, its recap shows up through stamp();
+                # still behind: the new part was trivial and waits for the next turn
+                res = box.get("result")
+                retry_at = (time.time() + 300 if err else time.time() + 2 if res is None
+                            else float("inf") if res.get("_offset", 0) < size else 0)
                 continue
             now = time.time()
             animating = ANIM and any(now - t < len(GLOW) * 0.18 for t, _ in fx.values())
@@ -906,7 +921,7 @@ def main():
     if a.hook:
         return hook()
     if a.update_only:
-        return locked_update(a.session)
+        return locked_update(a.session, lazy=True)
     if a.all:
         return board(a)
     if a.side:
