@@ -25,8 +25,12 @@ suggests what to say next. Claude Haiku writes the summary.
 
 A session is tracked only after you open it once. The first open reads the whole transcript: a short
 session goes to Haiku (about 20 s), a long one to Opus, in several parts when it does not fit in one
-call (a few minutes for a session that ran for weeks). After that, a Claude Code `Stop` hook sends
-Haiku only the new turns and gets back only what changed (about 15 s), so the popup opens instantly.
+call (a few minutes for a session that ran for weeks). After that, Haiku gets only the new turns and
+returns only what changed (about 15 s).
+
+Updates happen only for sessions you are looking at: an open panel keeps its session current, and any
+other session catches up when you open its popup. A short exchange with no tool use does not trigger
+an update on its own; it goes in with the next one (the panel says "new turns pending" meanwhile).
 
 The models judge the items. The status of a topic is then worked out from its items: a topic is done
 when nothing in it is open or blocked.
@@ -60,11 +64,13 @@ type = "shell"
 command = "python3 ~/Projects/herdr-bitacora/bitacora.py --side"
 ```
 
-Add the hook to `~/.claude/settings.json` (merge it with any hooks you already have):
+Optional: to have every tracked session updated after every turn, so the popup always opens instantly,
+add this hook to `~/.claude/settings.json` (merge it with any hooks you already have). It costs one
+Haiku call per turn per tracked session, so it is off unless the command sets `BITACORA_EAGER=1`:
 
 ```json
 { "hooks": { "Stop": [ { "hooks": [
-  { "type": "command", "command": "python3 ~/Projects/herdr-bitacora/bitacora.py --hook", "timeout": 10 }
+  { "type": "command", "command": "BITACORA_EAGER=1 python3 ~/Projects/herdr-bitacora/bitacora.py --hook", "timeout": 10 }
 ] } ] } }
 ```
 

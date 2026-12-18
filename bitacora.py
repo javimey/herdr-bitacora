@@ -31,6 +31,7 @@ CHUNK = int(os.environ.get("BITACORA_CHUNK", 280_000))   # condensed chars per c
 FINAL_CHARS, STEP_CHARS, USER_CHARS = 2500, 300, 1500    # per message: the turn's last reply gets the room
 MAX_ITEMS = 8  # per thread; the oldest finished items go first
 MIN_GAP = 90  # seconds between background updates of one session
+TRIVIAL = 800  # condensed chars: a new part this short, with no tool use, waits for the next update
 # non-interactive shells (ssh, Herdr popups) often lack ~/.local/bin in PATH
 os.environ["PATH"] = os.pathsep.join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin", "/usr/local/bin", ""]) + os.environ.get("PATH", "")
 
@@ -255,15 +256,21 @@ def normalize(r):
     """Make a recap well-formed and consistent. The model judges the items; the status of a
     thread is then worked out from them here, so a thread can't stay open with nothing open
     in it, or be done with work still pending."""
-    threads = [t for t in (r.get("threads") or []) if isinstance(t, dict)]
+    threads = [t for t in (r.get("threads") if isinstance(r.get("threads"), list) else []) if isinstance(t, dict)]
     seen = set()
+    text_id = lambda x: x if isinstance(x, str) else str(x) if isinstance(x, int) else None
+    for t in threads:  # ids are text or nothing, before anything looks them up
+        t["id"], t["parent"] = text_id(t.get("id")), text_id(t.get("parent"))
+        t["forked_because"] = t.get("forked_because") if isinstance(t.get("forked_because"), str) else None
+        t["items"] = [i for i in (t.get("items") if isinstance(t.get("items"), list) else []) if isinstance(i, dict) and i.get("text")]
+        for i in t["items"]:
+            i["id"] = text_id(i.get("id"))
     for t in threads:
         if not t.get("id") or t["id"] in seen:
             t["id"] = fresh_id(seen | {x.get("id") for x in threads}, "t")
         seen.add(t["id"])
         t["status"] = fix_status(t.get("status"), ICON)
         t["title"] = str(t.get("title") or "?")
-        t["items"] = [i for i in (t.get("items") or []) if isinstance(i, dict) and i.get("text")]
         ids = set()
         for i in t["items"]:
             i["status"] = fix_status(i.get("status"), ("done", "open", "dropped", "blocked"))
@@ -317,26 +324,30 @@ def apply_delta(r, d):
     it was, so a thread can no longer vanish or be reworded by a rewrite."""
     by_id = {t["id"]: t for t in r["threads"]}
     alias = {}  # the model's ids for new threads -> ours
-    for dt in d.get("threads") or []:
+    ref = lambda x: alias.get(x, x) if isinstance(x, str) else None  # ids are strings or nothing
+    threads = d.get("threads")
+    for dt in threads if isinstance(threads, list) else []:
         if not isinstance(dt, dict):
             continue
-        t = by_id.get(alias.get(dt.get("id"), dt.get("id")))
+        t = by_id.get(ref(dt.get("id")))
         if t is None:
             if not dt.get("title"):
                 continue  # points at a thread that does not exist
-            parent = alias.get(dt.get("parent"), dt.get("parent"))
+            parent = ref(dt.get("parent"))
             t = {"id": fresh_id(by_id, "t"), "parent": parent if parent in by_id else None,
                  "forked_because": dt.get("forked_because"), "title": str(dt["title"]),
                  "status": "open", "items": []}
-            alias[dt.get("id")] = t["id"]
+            if isinstance(dt.get("id"), str):
+                alias[dt["id"]] = t["id"]
             by_id[t["id"]] = t
             r["threads"].append(t)
-        items = {i["id"]: i for i in t["items"]}
-        for di in dt.get("items") or []:
+        # an item added earlier in this same reply has no id yet: normalize() gives it one
+        items = {i["id"]: i for i in t["items"] if i.get("id")}
+        for di in dt["items"] if isinstance(dt.get("items"), list) else []:
             if not isinstance(di, dict):
                 continue
             status = fix_status(di.get("status"), ("done", "open", "dropped", "blocked"))
-            if di.get("id") in items:
+            if isinstance(di.get("id"), str) and di["id"] in items:
                 items[di["id"]]["status"] = status
                 if di.get("text"):
                     items[di["id"]]["text"] = str(di["text"])
@@ -351,7 +362,7 @@ def apply_delta(r, d):
             elif status == "open" and t["status"] in ("done", "dropped") and not dt.get("items"):
                 status = t["status"]  # reopened with nothing to do: leave it closed
             t["status"] = status if status != "active" else t["status"]
-    active = by_id.get(alias.get(d.get("active"), d.get("active")))
+    active = by_id.get(ref(d.get("active")))
     if active:
         for t in r["threads"]:
             if t["status"] == "active":
@@ -376,6 +387,8 @@ def ask(model, instructions, material):
             res = subprocess.run(
                 ["claude", "-p", "--model", model, "--output-format", "text",
                  "--system-prompt", instructions,
+                 # no tools: their definitions alone are ~20k tokens on every call
+                 "--tools", "",
                  "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"],
                 input=material + REMINDER + (" This is a retry: your last reply was not JSON." if attempt else ""),
                 capture_output=True, text=True, timeout=1500,
@@ -567,10 +580,12 @@ def save(sid, r):
     os.replace(tmp, state_path(sid))
 
 
-def recap(sid, fresh=False, quiet=False, opened=False):
+def recap(sid, fresh=False, quiet=False, opened=False, lazy=False):
     """Return an up-to-date recap: full read the first time, then only the new turns.
     opened=True means the user opened it (popup or panel): from then on the session is
-    tracked by the Stop hook. Recaps made for the board alone are never tracked."""
+    tracked. Recaps made for the board alone are never tracked.
+    lazy=True (background updates) leaves a trivial new part for the next update; the recap
+    then comes back with its _offset still behind the transcript."""
     path = find_transcript(sid)
     size = os.path.getsize(path)
     old = load(sid)
@@ -597,6 +612,8 @@ def recap(sid, fresh=False, quiet=False, opened=False):
     try:
         if r:
             new, end = condense(path, r["_offset"])
+            if lazy and new.strip() and len(new) < TRIVIAL and "[tools]" not in new:
+                return r  # a short exchange with no work in it: it goes in with the next update
             if new.strip():  # only tool noise since last time: nothing to ask
                 parts = chunks(new, CHUNK)
                 r = fold(r, parts, None, 1, len(parts))
@@ -643,7 +660,12 @@ def spinner(label):
 
 
 def hook():
-    """Claude Code Stop hook: refresh a watched session in the background, never block."""
+    """Optional Claude Code Stop hook: refresh a watched session after every turn, in the
+    background. Off unless BITACORA_EAGER=1: an open panel keeps its own session up to date, and
+    any other session catches up when the popup is opened, so nothing is spent on recaps of
+    sessions nobody is looking at."""
+    if os.environ.get("BITACORA_EAGER") != "1":
+        return
     try:
         sid = json.load(sys.stdin).get("session_id", "")
     except ValueError:
@@ -772,15 +794,18 @@ def follow(sid, quiet_for=4):
                 last_size, last_change, retry_at = size, time.time(), 0
             behind = size > r.get("_offset", 0)
             if behind and time.time() - last_change > quiet_for and time.time() >= retry_at:
-                job, box = in_background(locked_update, sid)
+                job, box = in_background(locked_update, sid, lazy=True)
                 t0 = time.time()
                 while job.is_alive():
                     frame(r, f"updating · {int(time.time() - t0)} s", time.time(), fx)
                     time.sleep(0.08)
                 err = c("31", f"update failed: {str(box['error'])[:60]} (errors.log)") if "error" in box else ""
                 # failed: try again in a few minutes or on the next turn, not every second;
-                # None: another process is on it, its recap shows up through stamp()
-                retry_at = time.time() + (300 if err else 2 if box.get("result") is None else 0)
+                # None: another process is on it, its recap shows up through stamp();
+                # still behind: the new part was trivial and waits for the next turn
+                res = box.get("result")
+                retry_at = (time.time() + 300 if err else time.time() + 2 if res is None
+                            else float("inf") if res.get("_offset", 0) < size else 0)
                 continue
             now = time.time()
             animating = ANIM and any(now - t < len(GLOW) * 0.18 for t, _ in fx.values())
@@ -906,7 +931,7 @@ def main():
     if a.hook:
         return hook()
     if a.update_only:
-        return locked_update(a.session)
+        return locked_update(a.session, lazy=True)
     if a.all:
         return board(a)
     if a.side:
