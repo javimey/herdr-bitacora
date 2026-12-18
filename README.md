@@ -23,15 +23,19 @@ suggests what to say next. Claude Haiku writes the summary.
   seconds after each reply. Changed lines glow briefly, so you can see what's new.
 - **Board** (`bitacora --all --html board.html`): one card per open session in an HTML page.
 
-A session is tracked only after you open it once. The first open reads the whole transcript (about 25 s).
-After that, a Claude Code `Stop` hook sends Haiku only the new turns (about 5 s), so the popup opens
-instantly.
+A session is tracked only after you open it once. The first open reads the whole transcript: a short
+session goes to Haiku (about 20 s), a long one to Opus, in several parts when it does not fit in one
+call (a few minutes for a session that ran for weeks). After that, a Claude Code `Stop` hook sends
+Haiku only the new turns and gets back only what changed (about 15 s), so the popup opens instantly.
+
+The models judge the items. The status of a topic is then worked out from its items: a topic is done
+when nothing in it is open or blocked.
 
 ## Requirements
 
 - Herdr, with Claude Code running in its panes
 - Python 3.9+
-- The `claude` CLI, logged in (Bitácora calls `claude -p --model haiku`, so it uses your own plan)
+- The `claude` CLI, logged in (Bitácora calls `claude -p` with Opus and Haiku, so it uses your own plan)
 
 ## Install
 
@@ -76,7 +80,12 @@ bitacora --side           toggle the live panel
 bitacora --all            HTML board of every open session
 bitacora --fresh          full re-read instead of an incremental update
 RECAP_NO_ANIM=1           turn animations off
+BITACORA_FULL_MODEL       model for the full read of a long session (default: opus)
+BITACORA_UPDATE_MODEL     model for short sessions and per-turn updates (default: haiku)
 ```
+
+After an upgrade that changes how recaps are written, run `bitacora <session-id> --fresh` on the
+sessions you care about: existing recaps keep working, but only a fresh read rebuilds them.
 
 Recaps are stored in `~/.cache/bitacora/<session-id>.json`. Panel errors are logged to `errors.log` in the
 same folder.
