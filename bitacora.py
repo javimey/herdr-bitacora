@@ -256,15 +256,21 @@ def normalize(r):
     """Make a recap well-formed and consistent. The model judges the items; the status of a
     thread is then worked out from them here, so a thread can't stay open with nothing open
     in it, or be done with work still pending."""
-    threads = [t for t in (r.get("threads") or []) if isinstance(t, dict)]
+    threads = [t for t in (r.get("threads") if isinstance(r.get("threads"), list) else []) if isinstance(t, dict)]
     seen = set()
+    text_id = lambda x: x if isinstance(x, str) else str(x) if isinstance(x, int) else None
+    for t in threads:  # ids are text or nothing, before anything looks them up
+        t["id"], t["parent"] = text_id(t.get("id")), text_id(t.get("parent"))
+        t["forked_because"] = t.get("forked_because") if isinstance(t.get("forked_because"), str) else None
+        t["items"] = [i for i in (t.get("items") if isinstance(t.get("items"), list) else []) if isinstance(i, dict) and i.get("text")]
+        for i in t["items"]:
+            i["id"] = text_id(i.get("id"))
     for t in threads:
         if not t.get("id") or t["id"] in seen:
             t["id"] = fresh_id(seen | {x.get("id") for x in threads}, "t")
         seen.add(t["id"])
         t["status"] = fix_status(t.get("status"), ICON)
         t["title"] = str(t.get("title") or "?")
-        t["items"] = [i for i in (t.get("items") or []) if isinstance(i, dict) and i.get("text")]
         ids = set()
         for i in t["items"]:
             i["status"] = fix_status(i.get("status"), ("done", "open", "dropped", "blocked"))
@@ -318,26 +324,30 @@ def apply_delta(r, d):
     it was, so a thread can no longer vanish or be reworded by a rewrite."""
     by_id = {t["id"]: t for t in r["threads"]}
     alias = {}  # the model's ids for new threads -> ours
-    for dt in d.get("threads") or []:
+    ref = lambda x: alias.get(x, x) if isinstance(x, str) else None  # ids are strings or nothing
+    threads = d.get("threads")
+    for dt in threads if isinstance(threads, list) else []:
         if not isinstance(dt, dict):
             continue
-        t = by_id.get(alias.get(dt.get("id"), dt.get("id")))
+        t = by_id.get(ref(dt.get("id")))
         if t is None:
             if not dt.get("title"):
                 continue  # points at a thread that does not exist
-            parent = alias.get(dt.get("parent"), dt.get("parent"))
+            parent = ref(dt.get("parent"))
             t = {"id": fresh_id(by_id, "t"), "parent": parent if parent in by_id else None,
                  "forked_because": dt.get("forked_because"), "title": str(dt["title"]),
                  "status": "open", "items": []}
-            alias[dt.get("id")] = t["id"]
+            if isinstance(dt.get("id"), str):
+                alias[dt["id"]] = t["id"]
             by_id[t["id"]] = t
             r["threads"].append(t)
-        items = {i["id"]: i for i in t["items"]}
-        for di in dt.get("items") or []:
+        # an item added earlier in this same reply has no id yet: normalize() gives it one
+        items = {i["id"]: i for i in t["items"] if i.get("id")}
+        for di in dt["items"] if isinstance(dt.get("items"), list) else []:
             if not isinstance(di, dict):
                 continue
             status = fix_status(di.get("status"), ("done", "open", "dropped", "blocked"))
-            if di.get("id") in items:
+            if isinstance(di.get("id"), str) and di["id"] in items:
                 items[di["id"]]["status"] = status
                 if di.get("text"):
                     items[di["id"]]["text"] = str(di["text"])
@@ -352,7 +362,7 @@ def apply_delta(r, d):
             elif status == "open" and t["status"] in ("done", "dropped") and not dt.get("items"):
                 status = t["status"]  # reopened with nothing to do: leave it closed
             t["status"] = status if status != "active" else t["status"]
-    active = by_id.get(alias.get(d.get("active"), d.get("active")))
+    active = by_id.get(ref(d.get("active")))
     if active:
         for t in r["threads"]:
             if t["status"] == "active":
